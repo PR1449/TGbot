@@ -1,6 +1,6 @@
 from secret_keys import BOT_TOKEN, YANDEX_GEOCODER_KEY, GEOCODER_URL
 from db import init_db, insert_ticket, get_user_tickets, soft_delete_tickets, STATUS_MAP, CATEGORY_NAMES
-
+from uk_info_db import init_uk_db, get_uk_info, get_uk_contacts, get_uk_hours, get_uk_services
 import asyncio
 import logging
 import re
@@ -11,7 +11,7 @@ from aiogram import Bot, Dispatcher, F
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
 from aiogram.filters import CommandStart
-from aiogram.types import Message, KeyboardButton, ReplyKeyboardMarkup, ReplyKeyboardRemove, ErrorEvent
+from aiogram.types import Message, KeyboardButton, ReplyKeyboardMarkup, ReplyKeyboardRemove, ErrorEvent, BufferedInputFile, InlineKeyboardMarkup, InlineKeyboardButton
 from aiogram.utils.keyboard import ReplyKeyboardBuilder
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
@@ -23,6 +23,8 @@ HOUSE_RE = re.compile(r"^\d+[а-яА-Яa-zA-Z]?(?:\s*(?:к|корп|стр)\.?\s
 CITY = "Псков"
 MSK = timezone(timedelta(hours=3))
 GOOD_PRECISION = {"exact", "number", "near", "range"}
+UK_NAME = "Управляющая компания «Союз»"
+UK_ADDRESS = "Псков, улица Госпитальная, 9А"
 
 TABLE_MAP = {
     "🔧 Коммунальные услуги и их перебои": "utility_issues",
@@ -37,6 +39,58 @@ CATEGORY_BUTTONS = {
 }
 
 
+FAQ = {
+    "Управление домом": {
+        "Какие обязанности выполняет УК?": "Управляющая компания обеспечивает надлежащее содержание общего имущества дома, организует уборку, техническое обслуживание, текущий ремонт, контролирует работу инженерных систем и взаимодействует с собственниками помещений.",
+
+        "За что отвечает управляющая компания?": "УК отвечает за содержание общего имущества многоквартирного дома: подъездов, лестниц, крыши, подвалов, инженерных коммуникаций, фасада и придомовой территории в пределах установленной ответственности.",
+
+        "В какие сроки УК обязана ответить на обращение?": "Срок рассмотрения зависит от характера обращения и применимых требований законодательства. Для письменных обращений граждан в предусмотренных законом случаях действует срок 30 дней. Аварийные заявки обрабатываются незамедлительно.",
+
+        "Как узнать, кто обслуживает наш дом?": "Информацию можно найти в государственной информационной системе ЖКХ (ГИС ЖКХ), в платёжном документе или уточнить в администрации муниципального образования.",
+
+    },
+
+    "Оплата жилищно-коммунальных услуг": {
+        "  Из чего складывается плата за содержание \n                                     жилья?": "Плата включает расходы на управление домом, содержание и обслуживание общего имущества, уборку, техническое обслуживание инженерных систем и другие предусмотренные договором работы и услуги.",
+
+        "   Где посмотреть начисления за коммунальные \n                                      услуги?": "Начисления можно проверить в платёжной квитанции, личном кабинете управляющей компании, приложении банка или в соответствующих сервисах ГИС ЖКХ.",
+
+        "Почему увеличилась сумма в квитанции?": "Причинами могут быть изменение тарифов, увеличение объёма потребления, изменение количества проживающих, проведение перерасчёта или появление дополнительных начислений. Для уточнения рекомендуем обратиться в расчётный отдел УК.",
+
+        "Как передать показания счётчиков?": "Показания можно передать через личный кабинет, мобильное приложение, сайт УК, по телефону или иным способом, предусмотренным поставщиком коммунальной услуги.",
+
+        "Что делать, если в квитанции обнаружена ошибка?": "Необходимо обратиться в расчётный отдел УК, предоставить номер лицевого счёта и документы или показания, подтверждающие ошибку. После проверки при наличии оснований будет выполнен перерасчёт.",
+    },
+
+    "Аварийные ситуации": {
+        "Куда обращаться при аварии в доме?": "При аварийной ситуации необходимо немедленно позвонить в аварийно-диспетчерскую службу управляющей компании. Контактный номер обычно размещён на информационном стенде в подъезде и в квитанции.",
+
+        "Что делать при прорыве трубы?": "Необходимо перекрыть воду, если это возможно и безопасно, предупредить соседей и незамедлительно вызвать аварийную службу УК. Не пытайтесь самостоятельно ремонтировать общедомовые коммуникации.",
+
+        "Куда звонить при отсутствии отопления?": "Обратитесь в диспетчерскую службу управляющей компании. Специалисты зарегистрируют заявку, проверят работу системы отопления и установят причину отсутствия тепла.",
+
+        "Что делать, если отключили воду?": "Уточните информацию о причинах отключения в УК или у поставщика коммунальной услуги. Если отключение не было запланировано, зарегистрируйте обращение в диспетчерской службе.",
+
+        "Куда сообщить о запахе газа?": "Немедленно покиньте опасное помещение, не пользуйтесь электроприборами и открытым огнём. Позвоните по номеру 104 или 112 из безопасного места.",
+
+        "Кто отвечает за устранение аварий?": "УК организует работу аварийно-диспетчерской службы и привлекает необходимые специализированные организации для устранения неисправностей общего имущества.",
+    },
+
+    "Отопление, вода и электричество": {
+        "Когда начинается отопительный сезон?": "Начало отопительного сезона определяется органами местного самоуправления с учётом установленных температурных критериев и действующих правил предоставления коммунальных услуг.",
+
+        "Почему батареи холодные?": "Причиной могут быть завоздушивание системы, неисправность оборудования, нарушения циркуляции теплоносителя или аварийная ситуация. Необходимо оставить заявку в УК для проверки.",
+
+        "  Что делать, если из крана идёт холодная вода \n                              вместо горячей?": "Зафиксируйте проблему и обратитесь в диспетчерскую службу. Специалисты проверят параметры горячего водоснабжения и при необходимости организуют устранение неисправности.",
+
+        "Почему отсутствует горячая вода?": "Причиной могут быть плановые ремонтные работы, профилактические отключения или авария на сетях. Информацию можно получить у УК или ресурсоснабжающей организации.",
+
+        "Как узнать о плановом отключении воды?": "Информация размещается на сайте УК, информационных стендах, в приложении или направляется жильцам через доступные каналы уведомления.",
+
+        "Что делать при слабом напоре воды?": "Проверьте, наблюдается ли проблема только в вашей квартире или во всём доме. Если проблема общая, обратитесь в УК для проверки давления в системе.",
+    },
+}
 def status_label(code: str) -> str:
     return STATUS_MAP.get(code, f"❔ {code}")
 
@@ -132,6 +186,74 @@ async def check_house(street: str, house: str) -> tuple[str, str | None]:
     logging.info("Геокодер: precision=%s, адрес=%s", precision, meta.get("text"))
     return ("ok", None) if precision in GOOD_PRECISION else ("house_error", suggestion)
 
+async def get_coordinates(address: str) -> tuple[float, float] | None:
+    data, _ = await _geocode(address)
+
+    if not data:
+        return None
+
+    features = data.get("response", {}).get(
+        "GeoObjectCollection", {}
+    ).get("featureMember", [])
+
+    if not features:
+        return None
+
+    pos = features[0].get("GeoObject", {}).get("Point", {}).get("pos", "")
+
+    try:
+        lon, lat = map(float, pos.split())
+        return lon, lat
+    except (ValueError, TypeError):
+        return None
+
+
+async def get_static_map(
+    points: list[tuple[float, float, str]]
+) -> bytes | None:
+
+    if not YANDEX_GEOCODER_KEY:
+        logging.error("Не задан ключ Static API")
+        return None
+
+    markers = "~".join(
+        f"{lon},{lat},{style}" for lon, lat, style in points
+    )
+
+    params = {
+        "apikey": YANDEX_GEOCODER_KEY,
+        "pt": markers,
+        "size": "650,450",
+        "lang": "ru_RU",
+    }
+
+    try:
+        timeout = aiohttp.ClientTimeout(total=20)
+
+        async with aiohttp.ClientSession() as session:
+            async with session.get(
+                "https://static-maps.yandex.ru/v1",
+                params=params,
+                timeout=timeout
+            ) as response:
+
+                if response.status != 200:
+                    logging.error(
+                        "Ошибка Static API: %s",
+                        response.status
+                    )
+                    return None
+
+                content_type = response.headers.get("Content-Type", "")
+
+                if not content_type.startswith("image/"):
+                    return None
+
+                return await response.read()
+
+    except (aiohttp.ClientError, asyncio.TimeoutError):
+        logging.exception("Ошибка загрузки карты")
+        return None
 
 class TicketForm(StatesGroup):
     street = State()
@@ -150,11 +272,19 @@ class StatusForm(StatesGroup):
     date_start = State()
     date_end = State()
 
+class FAQForm(StatesGroup):
+    question = State()
+
+class UKRouteForm(StatesGroup):
+    street = State()
+    house = State()
 
 def main_menu() -> ReplyKeyboardMarkup:
     builder = ReplyKeyboardBuilder()
     builder.row(KeyboardButton(text="📝 Подать заявку/Задать вопрос"))
     builder.row(KeyboardButton(text="🔎 Статус заявки"))
+    builder.row(KeyboardButton(text="📍 Маршрут до УК"))
+    builder.row(KeyboardButton(text="❓ Часто задаваемые вопросы"))
     builder.row(KeyboardButton(text="ℹ️ О боте"))
     return builder.as_markup(resize_keyboard=True)
 
@@ -167,6 +297,20 @@ def application_menu() -> ReplyKeyboardMarkup:
     builder.row(KeyboardButton(text="⬅️ В меню"))
     return builder.as_markup(resize_keyboard=True)
 
+def faq_categories_menu() -> ReplyKeyboardMarkup:
+    builder = ReplyKeyboardBuilder()
+    for category in FAQ.keys():
+        builder.row(KeyboardButton(text=category))
+    builder.row(KeyboardButton(text="⬅️ В меню"))
+    return builder.as_markup(resize_keyboard=True)
+
+def faq_questions_menu(category: str) -> ReplyKeyboardMarkup:
+    builder = ReplyKeyboardBuilder()
+    for question in FAQ[category].keys():
+        builder.row(KeyboardButton(text=question))
+    builder.row(KeyboardButton(text="⬅️ К категориям"))
+    builder.row(KeyboardButton(text="⬅️ В меню"))
+    return builder.as_markup(resize_keyboard=True)
 
 def yes_no_menu() -> ReplyKeyboardMarkup:
     builder = ReplyKeyboardBuilder()
@@ -316,7 +460,16 @@ async def start_ticket(message: Message, state: FSMContext) -> None:
 
 @dp.message(F.text == "ℹ️ О боте")
 async def about(message: Message) -> None:
-    await message.answer("ТеплоБот v0.1", reply_markup=main_menu())
+    await message.answer("🔥 <b>ТеплоБот</b>\n\n"
+        "ТеплоБот — помощник для взаимодействия с управляющей компанией.\n\n"
+        "С помощью бота вы можете:\n"
+        "📝 Подать заявку или задать вопрос;\n"
+        "🔎 Проверить статус своих заявок;\n"
+        "📅 Посмотреть историю обращений;\n"
+        "❓ Найти ответы на часто задаваемые вопросы.\n\n"
+        "📍 Бот помогает упростить подачу обращений "
+        "и сделать взаимодействие с управляющей компанией удобнее.\n\n"
+        "Выберите нужный раздел в главном меню.", reply_markup=main_menu())
 
 
 @dp.message(F.text == "🔎 Статус заявки")
@@ -328,6 +481,265 @@ async def show_status(message: Message, state: FSMContext) -> None:
     month_name = now.strftime("%B %Y")
     await show_tickets(message, tickets, title=f"📋 Заявки за {month_name}:")
 
+
+@dp.message(F.text == "❓ Часто задаваемые вопросы")
+async def show_faq(message: Message, state: FSMContext):
+    await state.clear()
+    await message.answer(
+        "❓ Часто задаваемые вопросы\n\n"
+        "Выберите категорию:",
+        reply_markup=faq_categories_menu()
+    )
+
+
+@dp.message(F.text.in_(FAQ.keys()))
+async def faq_select_category(message: Message, state: FSMContext):
+    category = message.text
+    await state.update_data(faq_category=category)
+    await state.set_state(FAQForm.question)
+    await message.answer(
+        f"📂 Категория: {category}\n\nВыберите интересующий вас вопрос:",
+        reply_markup=faq_questions_menu(category)
+    )
+
+
+@dp.message(FAQForm.question, F.text == "⬅️ К категориям")
+async def faq_back_to_categories(message: Message, state: FSMContext):
+    await state.clear()
+    await message.answer(
+        "Выберите категорию:",
+        reply_markup=faq_categories_menu()
+    )
+
+
+@dp.message(FAQForm.question, F.text)
+async def faq_answer(message: Message, state: FSMContext):
+    data = await state.get_data()
+    category = data.get("faq_category")
+
+    if not category or category not in FAQ:
+        await state.clear()
+        await message.answer(
+            "Выберите категорию FAQ заново:",
+            reply_markup=faq_categories_menu()
+        )
+        return
+
+    question = message.text
+    answer = FAQ[category].get(question)
+
+    if answer is None:
+        await message.answer(
+            "Пожалуйста, выберите вопрос из списка:",
+            reply_markup=faq_questions_menu(category)
+        )
+        return
+
+    await message.answer(
+        f"❓ {question}\n\n💬 {answer}",
+        reply_markup=faq_questions_menu(category)
+    )
+
+@dp.message(F.text == "📍 Маршрут до УК")
+async def start_uk_route(message: Message, state: FSMContext):
+    await state.clear()
+    await state.set_state(UKRouteForm.street)
+
+    await message.answer(
+        "Введите улицу, на которой находится ваш дом:",
+        reply_markup=ReplyKeyboardRemove()
+    )
+
+
+@dp.message(UKRouteForm.street, F.text == "⬅️ В меню")
+@dp.message(UKRouteForm.house, F.text == "⬅️ В меню")
+async def cancel_uk_route(message: Message, state: FSMContext):
+    await state.clear()
+    await message.answer(
+        "Вы в главном меню. Выберите действие:",
+        reply_markup=main_menu()
+    )
+
+
+@dp.message(UKRouteForm.street, F.text)
+async def uk_route_street(message: Message, state: FSMContext):
+    street = message.text.strip()
+
+    if not STREET_RE.match(street):
+        await message.answer("Введите корректное название улицы.")
+        return
+
+    status, suggestion, real_street = await check_street(street)
+
+    if status == "network_error":
+        await message.answer("Сервис проверки адресов временно недоступен.")
+        return
+
+    if status == "street_error":
+        if suggestion:
+            await message.answer(
+                f"Возможно, вы имели в виду: "
+                f"{_street_from_suggestion(suggestion)}. "
+                "Введите название ещё раз:"
+            )
+        else:
+            await message.answer(
+                "Такую улицу в Пскове найти не удалось. "
+                "Проверьте название и повторите ввод."
+            )
+        return
+
+    clean_street = re.sub(
+        r'^(улица|проспект|бульвар|набережная|шоссе)\s+',
+        '',
+        real_street or street,
+        flags=re.IGNORECASE
+    ).strip()
+
+    await state.update_data(route_street=clean_street)
+    await state.set_state(UKRouteForm.house)
+
+    await message.answer("Введите номер дома:")
+
+
+@dp.message(UKRouteForm.house, F.text)
+async def uk_route_house(message: Message, state: FSMContext):
+    house = message.text.strip()
+
+    if not HOUSE_RE.match(house):
+        await message.answer("Введите номер дома, например 12 или 12а.")
+        return
+
+    data = await state.get_data()
+    street = data["route_street"]
+
+    status, suggestion = await check_house(street, house)
+
+    if status == "network_error":
+        await message.answer("Сервис проверки адресов временно недоступен.")
+        return
+
+    if status == "house_error":
+        text = "Не удалось подтвердить этот адрес."
+        if suggestion:
+            text += f"\nВозможно, вы имели в виду: {suggestion}."
+        await message.answer(text + " Введите номер дома ещё раз:")
+        return
+
+    home_address = f"Псков, {street}, {house}"
+
+    home_coords = await get_coordinates(home_address)
+    uk_coords = await get_coordinates(UK_ADDRESS)
+
+    await state.clear()
+
+    if not home_coords or not uk_coords:
+        await message.answer(
+            "Не удалось получить координаты адреса для карты.",
+            reply_markup=main_menu()
+        )
+        return
+
+    map_bytes = await get_static_map([
+        (home_coords[0], home_coords[1], "pm2blm"),
+        (uk_coords[0], uk_coords[1], "pm2rdm"),
+    ])
+
+    route_url = (
+        "https://yandex.ru/maps/?rtext="
+        f"{home_coords[1]},{home_coords[0]}~"
+        f"{uk_coords[1]},{uk_coords[0]}&rtt=auto"
+    )
+
+    keyboard = InlineKeyboardMarkup(inline_keyboard=[
+        [
+            InlineKeyboardButton(
+                text="Построить маршрут в Яндекс Картах",
+                url=route_url
+            )
+        ]
+    ])
+
+    caption = (
+        f"📍 Ваш дом: {home_address}\n"
+        f"🔴 Офис УК: {UK_ADDRESS}\n\n"
+        "Ваш дом отмечен синим, офис УК — красным. "
+        "Нажмите кнопку ниже, чтобы построить маршрут."
+    )
+
+    if map_bytes:
+        await message.answer_photo(
+            BufferedInputFile(map_bytes, filename="route_map.png"),
+            caption=caption,
+            reply_markup=keyboard
+        )
+    else:
+        await message.answer(caption, reply_markup=keyboard)
+
+    await message.answer(
+        "Выберите следующий раздел:",
+        reply_markup=main_menu()
+    )
+
+@dp.message(F.text == "🏢 Информация об УК")
+async def uk_information(message: Message, state: FSMContext):
+    await state.clear()
+
+    info = get_uk_info()
+    contacts = get_uk_contacts()
+    hours = get_uk_hours()
+    services = get_uk_services()
+
+    if not info:
+        await message.answer(
+            "Информация об управляющей компании пока не заполнена.",
+            reply_markup=main_menu()
+        )
+        return
+
+    contact_text = "\n".join(
+        f"• {item['title']}: {item['phone']}"
+        for item in contacts
+    ) or "Не указаны"
+
+    hours_text = "\n".join(
+        f"• {item['day']}: {item['hours']}"
+        for item in hours
+    ) or "График уточняйте по телефону"
+
+    services_text = "\n".join(
+        f"• {item['title']}"
+        for item in services
+    ) or "Информация уточняется"
+
+    caption = (
+        f"🏢 <b>{info['name']}</b>\n\n"
+        f"📍 Адрес: {info['address']}\n"
+        f"✉️ Почта: {info['email'] or 'не указана'}\n\n"
+        f"☎️ <b>Телефоны</b>\n{contact_text}\n\n"
+        f"🕒 <b>Режим работы</b>\n{hours_text}\n\n"
+        f"🛠 <b>Направления работы</b>\n{services_text}"
+    )
+
+    coords = await get_coordinates(info["address"])
+
+    if coords:
+        map_bytes = await get_static_map([
+            (coords[0], coords[1], "pm2rdm")
+        ])
+
+        if map_bytes:
+            await message.answer_photo(
+                BufferedInputFile(map_bytes, filename="uk_map.png"),
+                caption=caption,
+                reply_markup=main_menu()
+            )
+            return
+
+    await message.answer(
+        caption + "\n\nКарта временно недоступна.",
+        reply_markup=main_menu()
+    )
 
 @dp.message(F.text == "📅 История")
 async def show_history(message: Message, state: FSMContext) -> None:
@@ -718,6 +1130,7 @@ async def fallback(message: Message):
 async def main() -> None:
     logging.basicConfig(level=logging.INFO)
     init_db()
+    init_uk_db()
     bot = Bot(token=BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
     await dp.start_polling(bot)
 
