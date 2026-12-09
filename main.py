@@ -11,9 +11,9 @@ import aiohttp
 from aiogram import Bot, Dispatcher, F
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
-from aiogram.filters import CommandStart
+from aiogram.filters import CommandStart, Command
 from aiogram.types import (
-    Message, KeyboardButton, ReplyKeyboardMarkup, ReplyKeyboardRemove,
+    Message, KeyboardButton, ReplyKeyboardMarkup,
     ErrorEvent, BufferedInputFile, InlineKeyboardMarkup, InlineKeyboardButton,
 )
 from aiogram.utils.keyboard import ReplyKeyboardBuilder
@@ -177,7 +177,6 @@ def build(rows: list[list[str]]) -> ReplyKeyboardMarkup:
         builder.row(*(KeyboardButton(text=text) for text in row))
     return builder.as_markup(resize_keyboard=True)
 
-
 MAIN_MENU = build([
     ["📝 Подать заявку/Задать вопрос"],
     ["🔎 Статус заявки"],
@@ -187,6 +186,8 @@ MAIN_MENU = build([
     ["ℹ️ О боте"],
 ])
 
+INPUT_MENU = build([[BACK_TO_MENU]])
+
 CATEGORY_MENU = build([
     ["🔧 Коммунальные услуги и их перебои"],
     ["📄 Вопросы по квитанциям и начислениям"],
@@ -194,9 +195,9 @@ CATEGORY_MENU = build([
     [BACK_TO_MENU],
 ])
 
-YES_NO = build([["✅ Да", "❌ Нет"]])
+YES_NO = build([["✅ Да", "❌ Нет"], [BACK_TO_MENU]])
 
-SUMMARY_MENU = build([["✅ Всё верно", "✏️ Исправить"]])
+SUMMARY_MENU = build([["✅ Всё верно", "✏️ Исправить"], [BACK_TO_MENU]])
 
 EDIT_MENU = build([
     ["📍 Улица"],
@@ -218,6 +219,7 @@ SORT_MENU = build([
     ["📅 По дате"],
     ["🏷 По статусам"],
     [BACK],
+    [BACK_TO_MENU],
 ])
 
 
@@ -237,7 +239,7 @@ def category_select_menu(selected: set[str]) -> ReplyKeyboardMarkup:
     for label, table in CATEGORY_BUTTONS.items():
         prefix = "✅ " if table in selected else "   "
         rows.append([f"{prefix}{label}"])
-    return build(rows + [["👁 Показать"], [BACK]])
+    return build(rows + [["👁 Показать"], [BACK], [BACK_TO_MENU],])
 
 # ---------- утилиты ----------
 
@@ -351,9 +353,13 @@ async def back_to_menu_text(message: Message, state: FSMContext) -> None:
 # ---------- меню и FAQ ----------
 
 @dp.message(CommandStart())
-async def command_start_handler(message: Message) -> None:
+async def command_start_handler(message: Message, state: FSMContext) -> None:
+    await state.clear()
     await message.answer(WELCOME, reply_markup=MAIN_MENU)
 
+@dp.message(Command("menu"))
+async def menu_command(message: Message, state: FSMContext) -> None:
+    await back_to_menu_text(message, state)
 
 @dp.message(F.text == BACK_TO_MENU)
 async def back_to_menu(message: Message, state: FSMContext) -> None:
@@ -425,7 +431,7 @@ async def faq_answer(message: Message, state: FSMContext) -> None:
 async def start_uk_route(message: Message, state: FSMContext) -> None:
     await state.clear()
     await state.set_state(UKRouteForm.street)
-    await message.answer(ASK_STREET_ROUTE, reply_markup=ReplyKeyboardRemove())
+    await message.answer(ASK_STREET_ROUTE, reply_markup=INPUT_MENU)
 
 
 @dp.message(UKRouteForm.street, F.text == BACK_TO_MENU)
@@ -438,47 +444,48 @@ async def cancel_uk_route(message: Message, state: FSMContext) -> None:
 async def uk_route_street(message: Message, state: FSMContext) -> None:
     street = message.text.strip()
     if not STREET_RE.match(street):
-        await message.answer(BAD_STREET_ROUTE)
+        await message.answer(BAD_STREET_ROUTE, reply_markup=INPUT_MENU)
         return
 
     status, suggestion, real_street = await geo.check_street(street)
 
     if status == "network":
-        await network_error(message)
+        await message.answer(NETWORK_ERROR, reply_markup=INPUT_MENU)
         return
     if status == "street_error":
         if suggestion:
             await message.answer(
                 f"Возможно, вы имели в виду: {street_from_suggestion(suggestion)}. "
-                "Введите название ещё раз:"
+                "Введите название ещё раз:",
+                reply_markup=INPUT_MENU
             )
         else:
-            await message.answer(BAD_STREET_NOT_FOUND_ROUTE)
+            await message.answer(BAD_STREET_NOT_FOUND_ROUTE, reply_markup=INPUT_MENU)
         return
 
     await state.update_data(route_street=clean_street_name(real_street or street))
     await state.set_state(UKRouteForm.house)
-    await message.answer(ASK_HOUSE_ROUTE)
+    await message.answer(ASK_HOUSE_ROUTE, reply_markup=INPUT_MENU)
 
 
 @dp.message(UKRouteForm.house, F.text)
 async def uk_route_house(message: Message, state: FSMContext) -> None:
     house = message.text.strip()
     if not HOUSE_RE.match(house):
-        await message.answer(BAD_HOUSE_ROUTE)
+        await message.answer(BAD_STREET_ROUTE, reply_markup=INPUT_MENU)
         return
 
     data = await state.get_data()
     status, suggestion = await geo.check_house(data["route_street"], house)
 
     if status == "network":
-        await network_error(message)
+        await message.answer(NETWORK_ERROR, reply_markup=INPUT_MENU)
         return
     if status == "house_error":
         text = "Не удалось подтвердить этот адрес."
         if suggestion:
             text += f"\nВозможно, вы имели в виду: {suggestion}."
-        await message.answer(text + " Введите номер дома ещё раз:")
+        await message.answer(text + " Введите номер дома ещё раз:", reply_markup=INPUT_MENU)
         return
 
     home_address = f"{CITY}, {data['route_street']}, {house}"
@@ -599,7 +606,7 @@ async def sort_by_date(message: Message, state: FSMContext) -> None:
     await state.set_state(StatusForm.date_start)
     await message.answer(
         "📅 Введите дату начала периода (ДД.ММ.ГГГГ):\nНапример: 01.11.2026",
-        reply_markup=ReplyKeyboardRemove(),
+        reply_markup=INPUT_MENU,
     )
 
 
@@ -612,7 +619,8 @@ async def f_date_start(message: Message, state: FSMContext) -> None:
     await state.update_data(start_date=parsed)
     await state.set_state(StatusForm.date_end)
     await message.answer(
-        f"Начало: {message.text.strip()}\n\n📅 Введите дату конца периода (ДД.ММ.ГГГГ):"
+        f"Начало: {message.text.strip()}\n\n📅 Введите дату конца периода (ДД.ММ.ГГГГ):",
+        reply_markup=INPUT_MENU
     )
 
 
@@ -678,7 +686,7 @@ for _text, _table in TABLE_MAP.items():
     async def _start(message: Message, state: FSMContext, table=_table) -> None:
         await state.update_data(table=table)
         await state.set_state(TicketForm.street)
-        await message.answer(ASK_STREET, reply_markup=ReplyKeyboardRemove())
+        await message.answer(ASK_STREET, reply_markup=INPUT_MENU)
 
 
 async def after_street_confirmed(message: Message, state: FSMContext, street: str) -> None:
@@ -694,14 +702,14 @@ async def after_street_confirmed(message: Message, state: FSMContext, street: st
                 return
             await state.update_data(house_number=None)
             await state.set_state(TicketForm.house)
-            await message.answer(HOUSE_CHANGED, reply_markup=ReplyKeyboardRemove())
+            await message.answer(HOUSE_CHANGED, reply_markup=INPUT_MENU)
             return
         await state.set_state(TicketForm.house)
-        await message.answer(ASK_HOUSE, reply_markup=ReplyKeyboardRemove())
+        await message.answer(ASK_HOUSE, reply_markup=INPUT_MENU)
         return
 
     await state.set_state(TicketForm.house)
-    await message.answer(ASK_HOUSE, reply_markup=ReplyKeyboardRemove())
+    await message.answer(ASK_HOUSE, reply_markup=INPUT_MENU)
 
 
 async def after_house_confirmed(message: Message, state: FSMContext, house: str) -> None:
@@ -710,7 +718,7 @@ async def after_house_confirmed(message: Message, state: FSMContext, house: str)
         await go_summary(message, state)
         return
     await state.set_state(TicketForm.apartment)
-    await message.answer(ASK_APARTMENT)
+    await message.answer(ASK_APARTMENT, reply_markup=INPUT_MENU)
 
 
 @dp.message(TicketForm.street, F.text)
@@ -756,7 +764,7 @@ async def f_street(message: Message, state: FSMContext) -> None:
     await after_street_confirmed(message, state, street)
 
 
-@dp.message(TicketForm.street_suggest)
+@dp.message(TicketForm.street_suggest, F.text)
 async def f_street_suggest(message: Message, state: FSMContext) -> None:
     text = message.text.strip()
     data = await state.get_data()
@@ -766,7 +774,7 @@ async def f_street_suggest(message: Message, state: FSMContext) -> None:
         return
     if text == "❌ Нет":
         await state.set_state(TicketForm.street)
-        await message.answer("📍 Введите название улицы ещё раз:", reply_markup=ReplyKeyboardRemove())
+        await message.answer("📍 Введите название улицы ещё раз:", reply_markup=INPUT_MENU)
         return
 
     await message.answer(BAD_YES_NO)
@@ -803,7 +811,7 @@ async def f_house(message: Message, state: FSMContext) -> None:
     await after_house_confirmed(message, state, house)
 
 
-@dp.message(TicketForm.house_suggest)
+@dp.message(TicketForm.house_suggest, F.text)
 async def f_house_suggest(message: Message, state: FSMContext) -> None:
     text = message.text.strip()
     data = await state.get_data()
@@ -813,7 +821,7 @@ async def f_house_suggest(message: Message, state: FSMContext) -> None:
         return
     if text == "❌ Нет":
         await state.set_state(TicketForm.house)
-        await message.answer("🏠 Введите номер дома ещё раз:", reply_markup=ReplyKeyboardRemove())
+        await message.answer("🏠 Введите номер дома ещё раз:", reply_markup=INPUT_MENU)
         return
 
     await message.answer(BAD_YES_NO)
@@ -832,7 +840,7 @@ async def f_apartment(message: Message, state: FSMContext) -> None:
         return
 
     await state.set_state(TicketForm.description)
-    await message.answer(ASK_DESCRIPTION)
+    await message.answer(ASK_DESCRIPTION, reply_markup=INPUT_MENU)
 
 
 @dp.message(TicketForm.description, F.text)
@@ -841,7 +849,7 @@ async def f_description(message: Message, state: FSMContext) -> None:
     await go_summary(message, state)
 
 
-@dp.message(TicketForm.summary)
+@dp.message(TicketForm.summary, F.text)
 async def f_summary(message: Message, state: FSMContext) -> None:
     text = message.text.strip()
 
@@ -888,7 +896,7 @@ async def f_edit_choice(message: Message, state: FSMContext) -> None:
     if text in EDIT_TARGETS:
         new_state, prompt = EDIT_TARGETS[text]
         await state.set_state(new_state)
-        await message.answer(prompt, reply_markup=ReplyKeyboardRemove())
+        await message.answer(prompt, reply_markup=INPUT_MENU)
         return
 
     await message.answer(BAD_EDIT_CHOICE, reply_markup=EDIT_MENU)
@@ -904,6 +912,9 @@ async def f_edit_choice(message: Message, state: FSMContext) -> None:
 @dp.message(TicketForm.edit_choice)
 @dp.message(StatusForm.date_start)
 @dp.message(StatusForm.date_end)
+@dp.message(UKRouteForm.street)
+@dp.message(UKRouteForm.house)
+@dp.message(FAQForm.question)
 async def not_text(message: Message) -> None:
     await message.answer(NOT_TEXT)
 
