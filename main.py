@@ -92,20 +92,20 @@ class Geocoder:
             logging.exception("Ошибка загрузки данных с %s", url)
             return None
 
-    async def geocode(self, query: str) -> dict:
+    async def geocode(self, query: str, kind: str | None = None) -> dict:
         """GeoObjectCollection либо GeocoderUnavailable."""
-        data = await self._fetch_json(
-            self._geocoder_url,
-            {
-                "apikey": self._geocoder_key,
-                "geocode": query,
-                "format": "json",
-                "results": 1,
-                "lang": "ru_RU",
-            },
-            REQUEST_TIMEOUT,
-        )
+        params = {
+            "apikey": self._geocoder_key,
+            "geocode": query,
+            "format": "json",
+            "results": 1,
+            "lang": "ru_RU",
+        }
+        if kind:
+            params["kind"] = kind
+        data = await self._fetch_json(self._geocoder_url, params, REQUEST_TIMEOUT)
         return data.get("response", {}).get("GeoObjectCollection", {})
+
 
     @staticmethod
     def _first_object(collection: dict) -> dict:
@@ -117,10 +117,11 @@ class Geocoder:
         meta = collection.get("metaDataProperty", {}).get("GeocoderResponseMetaData", {})
         return meta.get("suggest")
 
+    
     async def check_street(self, street: str) -> tuple[str, str | None, str | None]:
         """('ok' | 'street_error' | 'network', suggestion, real_street)."""
         try:
-            collection = await self.geocode(f"{CITY}, {street}")
+            collection = await self.geocode(f"{CITY}, {street}", kind="street")
         except GeocoderUnavailable:
             return "network", None, None
         suggestion = self._suggest(collection)
@@ -128,6 +129,7 @@ class Geocoder:
         if not geo_object:
             return "street_error", suggestion, None
         return "ok", suggestion, geo_object.get("name", "")
+
 
     async def check_house(self, street: str, house: str) -> tuple[str, str | None]:
         """('ok' | 'house_error' | 'network', suggestion)."""
