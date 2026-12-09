@@ -169,6 +169,93 @@ class Geocoder:
 
 geo = Geocoder(YANDEX_GEOCODER_KEY, YANDEX_STATIC_KEY, GEOCODER_URL, STATIC_URL)
 
+
+async def get_pskov_weather() -> str | None:
+    url = "https://api.open-meteo.com/v1/forecast"
+    params = {
+        "latitude": 57.816,
+        "longitude": 28.334,
+        "current": (
+            "temperature_2m,relative_humidity_2m,"
+            "precipitation,weather_code,wind_speed_10m"
+        ),
+        "timezone": "Europe/Moscow",
+    }
+
+    try:
+        async with aiohttp.ClientSession() as session:
+            async with session.get(
+                url,
+                params=params,
+                timeout=aiohttp.ClientTimeout(total=8)
+            ) as response:
+                if response.status != 200:
+                    return None
+                data = await response.json()
+
+        current = data["current"]
+        code = current["weather_code"]
+
+        descriptions = {
+            0: "☀️ Ясно",
+            1: "🌤 Преимущественно ясно",
+            2: "⛅ Переменная облачность",
+            3: "☁️ Пасмурно",
+            45: "🌫 Туман",
+            48: "🌫 Туман",
+            51: "🌦 Морось",
+            53: "🌦 Морось",
+            55: "🌧 Сильная морось",
+            61: "🌧 Небольшой дождь",
+            63: "🌧 Дождь",
+            65: "🌧 Сильный дождь",
+            71: "🌨 Небольшой снег",
+            73: "🌨 Снег",
+            75: "❄️ Сильный снег",
+            80: "🌦 Ливень",
+            81: "🌧 Ливень",
+            82: "🌧 Сильный ливень",
+            95: "⛈ Гроза",
+        }
+        description = descriptions.get(code, "🌡 Переменная погода")
+        wind_speed = current["wind_speed_10m"]
+
+        if code in (0, 1, 2):
+            advice = "😊 Отличная погода! Зонт не понадобится."
+        elif code in (3, 45, 48):
+            advice = "☁️ На улице пасмурно. Можно взять лёгкую куртку."
+        elif code in (51, 53, 55, 61, 63, 65, 80, 81, 82):
+            advice = "☔ Возможен дождь. Не забудьте взять зонт!"
+        elif code in (71, 73, 75):
+            advice = "❄️ На улице снег. Одевайтесь теплее!"
+        elif code == 95:
+            advice = "⛈ Гроза! Лучше переждать непогоду в помещении."
+        else:
+            advice = "🌡 Проверьте погоду перед выходом."
+
+        if wind_speed < 20:
+            wind_advice = "🍃 Ветер слабый, на улице комфортно."
+        elif wind_speed < 40:
+            wind_advice = "🌬 Ветрено, лучше надеть ветровку."
+        else:
+            wind_advice = "💨 Сильный ветер! Будьте осторожны на улице."
+
+        return (
+            "🌤 <b>Мы заботимся о своих клиентах, добираясь до нас не хотим чтобы попали под дождь, вот вам справка о погоде</b>\n\n"
+            f"{description}\n"
+            f"🌡 Температура: {current['temperature_2m']}°C\n"
+            f"💧 Влажность: {current['relative_humidity_2m']}%\n"
+            f"💨 Ветер: {wind_speed} км/ч\n"
+            f"🌧 Осадки: {current['precipitation']} мм\n\n"
+            f"💡 <b>Совет:</b> {advice}\n"
+            f"{wind_advice}\n\n"
+            "<i>Источник: Open-Meteo</i>"
+        )
+
+    except (aiohttp.ClientError, asyncio.TimeoutError, KeyError, ValueError):
+        logging.warning("Не удалось получить погоду")
+        return None
+
 # ---------- клавиатуры ----------
 
 def build(rows: list[list[str]]) -> ReplyKeyboardMarkup:
@@ -516,10 +603,16 @@ async def uk_route_house(message: Message, state: FSMContext) -> None:
     )
 
     if map_bytes:
-        await message.answer_photo(BufferedInputFile(map_bytes, filename="route_map.png"),
-                                   caption=caption, reply_markup=keyboard)
+        await message.answer_photo(
+            BufferedInputFile(map_bytes, filename="route_map.png"),
+            caption=caption,
+            reply_markup=keyboard
+        )
     else:
         await message.answer(caption, reply_markup=keyboard)
+    weather = await get_pskov_weather()
+    if weather:
+        await message.answer(weather)
 
     await message.answer("Выберите следующий раздел:", reply_markup=MAIN_MENU)
 
