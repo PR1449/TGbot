@@ -22,6 +22,7 @@ from aiogram.fsm.state import State, StatesGroup
 
 from db import init_db, insert_ticket, get_user_tickets, soft_delete_tickets, STATUS_MAP, CATEGORY_NAMES
 from uk_info_db import init_uk_db, get_uk_info, get_uk_contacts, get_uk_hours, get_uk_services
+from predict import predict_category, CATEGORY_NAMES_RU
 
 dp = Dispatcher()
 
@@ -918,6 +919,20 @@ async def f_apartment(message: Message, state: FSMContext) -> None:
 @dp.message(TicketForm.description, F.text)
 async def f_description(message: Message, state: FSMContext) -> None:
     await state.update_data(description=message.text)
+    data = await state.get_data()
+
+    suggested, confidence = predict_category(message.text)
+    if suggested and suggested != "other" and suggested != data["table"]:
+        await state.update_data(suggested_category=suggested)
+        await message.answer(
+            f"🤖 Похоже, ваша проблема больше относится к категории\n"
+            f"«{CATEGORY_NAMES_RU[suggested]}» (уверенность {confidence:.0%}).\n"
+            f"Перенести заявку в эту категорию?",
+            reply_markup=YES_NO,
+        )
+        await state.set_state(TicketForm.category_suggest)
+        return
+
     await go_summary(message, state)
 
 
@@ -945,6 +960,21 @@ async def f_summary(message: Message, state: FSMContext) -> None:
         return
 
     await message.answer(BAD_SUMMARY_CHOICE)
+
+
+@dp.callback_query(TicketForm.category_suggest, F.data == "yes")
+async def cb_suggest_yes(call: CallbackQuery, state: FSMContext) -> None:
+    data = await state.get_data()
+    await state.update_data(table=data["suggested_category"])
+    await call.message.answer("Готово, категорию перенёс ✅")
+    await go_summary(call.message, state)
+
+
+@dp.callback_query(TicketForm.category_suggest, F.data == "no")
+async def cb_suggest_no(call: CallbackQuery, state: FSMContext) -> None:
+    await call.message.answer("Хорошо, оставляю вашу категорию")
+    await go_summary(call.message, state)
+    
 
 
 EDIT_TARGETS = {
