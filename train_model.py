@@ -10,7 +10,7 @@ from sklearn.metrics import accuracy_score, classification_report
 DATASET = "dataset_uk.csv"
 MODEL = "model.pkl"
 MIN_DF = 2
-C = 4.0
+ALPHA = 0.25
 
 
 def build_pipeline() -> Pipeline:
@@ -23,7 +23,7 @@ def build_pipeline() -> Pipeline:
             max_features=20000,
         )),
         ("clf", LogisticRegression(
-            C=C,
+            alpha=ALPHA,
             max_iter=1000,
             class_weight="balanced",
             random_state=42,
@@ -31,20 +31,20 @@ def build_pipeline() -> Pipeline:
     ])
 
 
-def train(save: bool = True) -> Pipeline:
+def train(save: bool = True) -> object:
     df = pd.read_csv(DATASET, sep=";", encoding="utf-8-sig")
     X = df["text"].astype(str).tolist()
     y = df["category"].tolist()
     print(f"Датасет: {len(X)} строк, классы: {sorted(set(y))}")
 
-    # ---- разбиение 60 / 20 / 20 ----
+    # разбиение 60 / 20 / 20
     X_rest, X_test, y_rest, y_test = train_test_split(
         X, y, test_size=0.20, stratify=y, random_state=42)
     X_tr, X_val, y_tr, y_val = train_test_split(
         X_rest, y_rest, test_size=0.50, stratify=y_rest, random_state=42)
     print(f"Обучение: {len(X_tr)} | Валидация: {len(X_val)} | Тест: {len(X_test)}")
 
-    # ---- обучение на 60%, подбор порога на валидации ----
+
     pipe = build_pipeline().fit(X_tr, y_tr)
     proba_val = pipe.predict_proba(X_val)
     pred_val = pipe.classes_[proba_val.argmax(axis=1)]
@@ -58,7 +58,6 @@ def train(save: bool = True) -> Pipeline:
             best_acc, best_thr = acc, round(float(thr), 2)
     print(f"Лучший порог на валидации: {best_thr} (доля верных ответов {best_acc:.3f})")
 
-    # ---- оценка на тесте ----
     proba_te = pipe.predict_proba(X_test)
     pred_te = pipe.classes_[proba_te.argmax(axis=1)]
     conf_te = proba_te.max(axis=1)
@@ -67,16 +66,17 @@ def train(save: bool = True) -> Pipeline:
           f"отказов {(~mask).sum()}")
     print(classification_report(y_test, pred_te, digits=3))
 
-    # ---- финальная модель на всех данных ----
     final_pipe = build_pipeline().fit(X, y)
     if save:
+        bundle = {
+            "model": final_pipe,
+            "classes": list(final_pipe.named_steps["clf"].classes_),
+            "threshold": best_thr,
+        }
         with open(MODEL, "wb") as f:
-            pickle.dump({
-                "model": final_pipe,
-                "classes": list(final_pipe.classes_),
-                "threshold": best_thr,
-            }, f)
+            pickle.dump(bundle, f)
         print(f"Сохранено: {MODEL} (порог {best_thr})")
+
     return final_pipe
 
 

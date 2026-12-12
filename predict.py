@@ -1,9 +1,9 @@
-﻿
-import os
+﻿import os
 import pickle
-import pandas as pd
+
 
 MODEL_FILE = os.path.join(os.path.dirname(__file__), "model.pkl")
+THRESHOLD_DEFAULT = 0.3
 
 CATEGORY_NAMES_RU = {
     "utility_issues": "Коммунальные услуги",
@@ -12,35 +12,39 @@ CATEGORY_NAMES_RU = {
     "other": "Вне тематики",
 }
 
-THRESHOLD = 0.3
 
-_model = None
-_model_threshold = None
+_bundle = None
 
 
-def get_model():
-    global _model, _model_threshold
-    if _model is None:
+def _load_bundle():
+    global _bundle
+    if _bundle is None:
+        if not os.path.exists(MODEL_FILE):
+            raise FileNotFoundError(f"Файл модели не найден: {MODEL_FILE}")
         with open(MODEL_FILE, "rb") as f:
-            bundle = pickle.load(f)
-        _model = bundle["model"]
-        _model_threshold = bundle.get("threshold", THRESHOLD)
-    return _model
+            _bundle = pickle.load(f)
+    return _bundle
 
 
 def get_threshold() -> float:
-    get_model()
-    return _model_threshold
+    return _load_bundle().get("threshold", THRESHOLD_DEFAULT)
 
 
 def predict_category(text: str) -> tuple[str | None, float]:
+    """Возвращает (категория, уверенность). Если уверенность ниже порога — категория None."""
     if not text or not text.strip():
         return None, 0.0
-    model = get_model()
+
+    bundle = _load_bundle()
+    model = bundle["model"]
+    classes = bundle["classes"]
+    threshold = get_threshold()
+
     proba = model.predict_proba([text.strip()])[0]
     idx = int(proba.argmax())
-    cls, conf = model.classes_[idx], float(proba[idx])
-    if conf < get_threshold():
+    cls, conf = classes[idx], float(proba[idx])
+
+    if conf < threshold:
         return None, conf
     return cls, conf
 
@@ -49,17 +53,5 @@ def predict_russian(text: str) -> str:
     cls, conf = predict_category(text)
     if cls is None:
         return "не уверена"
-    return f"{CATEGORY_NAMES_RU.get(cls, cls)} ({conf:.0%})"
-
-
-if __name__ == "__main__":
-    print(f"Порог из model.pkl: {get_threshold()}")
-    df = pd.read_csv(
-        os.path.join(os.path.dirname(__file__), "dataset_uk.csv"),
-        sep=";", encoding="utf-8-sig",
-    )
-    
-    for cat, group in df.groupby("category"):
-        row = group.sample(1, random_state=None).iloc[0]
-        print(f"  [{cat}] {row['text']!r}")
-        print(f"      -> предсказано: {predict_russian(str(row['text']))}")
+    label = CATEGORY_NAMES_RU.get(cls, cls)
+    return f"{label} ({conf:.0%})"
