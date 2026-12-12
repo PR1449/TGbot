@@ -14,7 +14,7 @@ from aiogram.enums import ParseMode
 from aiogram.filters import CommandStart, Command
 from aiogram.types import (
     Message, KeyboardButton, ReplyKeyboardMarkup,
-    ErrorEvent, BufferedInputFile, InlineKeyboardMarkup, InlineKeyboardButton,
+    ErrorEvent, BufferedInputFile, InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery,
 )
 from aiogram.utils.keyboard import ReplyKeyboardBuilder
 from aiogram.fsm.context import FSMContext
@@ -23,6 +23,8 @@ from aiogram.fsm.state import State, StatesGroup
 from db import init_db, insert_ticket, get_user_tickets, soft_delete_tickets, STATUS_MAP, CATEGORY_NAMES
 from uk_info_db import init_uk_db, get_uk_info, get_uk_contacts, get_uk_hours, get_uk_services
 from predict import predict_category, CATEGORY_NAMES_RU
+
+from deep_translator import GoogleTranslator
 
 dp = Dispatcher()
 
@@ -35,6 +37,48 @@ UK_ADDRESS = "Псков, улица Госпитальная, 9А"
 GOOD_PRECISION = {"exact", "number", "near", "range"}
 REQUEST_TIMEOUT = 10
 MAP_TIMEOUT = 20
+
+# ---------- общие помощники \ ошибки с котиками ----------
+
+async def network_error(message: Message) -> None:
+    await message.answer(NETWORK_ERROR)
+
+
+async def get_cat_fact(max_length: int = 120) -> str | None:
+    try:
+        async with aiohttp.ClientSession() as session:
+            async with session.get(
+                CATS_FACT,
+                params={"max_length": max_length},
+                timeout=aiohttp.ClientTimeout(total=8),
+            ) as resp:
+                if resp.status != 200:
+                    return None
+                data = await resp.json()
+
+        fact = data.get("fact")
+        if not fact:
+            return None
+
+        translated = await asyncio.to_thread(
+            GoogleTranslator(source="auto", target="ru").translate, fact
+        )
+        return translated
+    except (aiohttp.ClientError, asyncio.TimeoutError):
+        logging.warning("Не удалось получить факт о котах")
+        return None
+
+
+async def network_error_with_fact(message: Message) -> None:
+    fact = await get_cat_fact()
+    if fact:
+        await message.answer(
+            f"😔 Ой, сервис временно недоступен. Уже чинимся!\n\n"
+            f"🐱 Пока ждём — факт о котах: {fact}"
+        )
+    else:
+        await message.answer(NETWORK_ERROR)
+
 
 # ---------- геокодер ----------
 
@@ -93,7 +137,6 @@ class Geocoder:
             return None
 
     async def geocode(self, query: str, kind: str | None = None) -> dict:
-        """GeoObjectCollection либо GeocoderUnavailable."""
         params = {
             "apikey": self._geocoder_key,
             "geocode": query,
@@ -115,24 +158,32 @@ class Geocoder:
     @staticmethod
     def _suggest(collection: dict) -> str | None:
         meta = collection.get("metaDataProperty", {}).get("GeocoderResponseMetaData", {})
-        return meta.get("suggest")
+        s = meta.get("suggest")
+        if s and s.lower() == CITY.lower():
+            return None
+        return s
 
-    
     async def check_street(self, street: str) -> tuple[str, str | None, str | None]:
-        """('ok' | 'street_error' | 'network', suggestion, real_street)."""
         try:
             collection = await self.geocode(f"{CITY}, {street}", kind="street")
         except GeocoderUnavailable:
             return "network", None, None
+
         suggestion = self._suggest(collection)
         geo_object = self._first_object(collection)
+
         if not geo_object:
-            return "street_error", suggestion, None
-        return "ok", suggestion, geo_object.get("name", "")
+            return "street_error", None, None
+
+        name = geo_object.get("name", "")
+
+        if name.lower() == CITY.lower():
+            return "street_error", None, None
+
+        return "ok", suggestion, name
 
 
     async def check_house(self, street: str, house: str) -> tuple[str, str | None]:
-        """('ok' | 'house_error' | 'network', suggestion)."""
         try:
             collection = await self.geocode(f"{CITY}, {street}, {house}")
         except GeocoderUnavailable:
@@ -140,7 +191,7 @@ class Geocoder:
         suggestion = self._suggest(collection)
         geo_object = self._first_object(collection)
         if not geo_object:
-            return "house_error", suggestion
+            return "house_error", None
         meta = geo_object.get("metaDataProperty", {}).get("GeocoderMetaData", {})
         logging.info("Геокодер: precision=%s, адрес=%s", meta.get("precision"), meta.get("text"))
         return ("ok", None) if meta.get("precision") in GOOD_PRECISION else ("house_error", suggestion)
@@ -353,6 +404,7 @@ class TicketForm(StatesGroup):
     description = State()
     summary = State()
     edit_choice = State()
+    category_suggest = State()
 
 
 class StatusForm(StatesGroup):
@@ -372,7 +424,7 @@ class UKRouteForm(StatesGroup):
 
 # ---------- общие помощники ----------
 
-async def network_error(message: Message) -> None:
+async def network_errors(message: Message) -> None:
     await message.answer(NETWORK_ERROR)
 
 
@@ -390,7 +442,6 @@ async def show_tickets(message: Message, tickets: list[dict], title: str = "") -
 
 
 async def show_month_tickets(message: Message, user_id: int) -> None:
-    """«Заявки за текущий месяц» — вместо трёх одинаковых кусков кода."""
     now = datetime.now(MSK)
     tickets = get_user_tickets(user_id, start_date=now.replace(day=1).strftime("%Y-%m-%d"))
     await show_tickets(message, tickets, title=f"📋 Заявки за {now.strftime('%B %Y')}:")
@@ -519,8 +570,9 @@ async def uk_route_street(message: Message, state: FSMContext) -> None:
     status, suggestion, real_street = await geo.check_street(street)
 
     if status == "network":
-        await message.answer(NETWORK_ERROR, reply_markup=INPUT_MENU)
+        await network_error_with_fact(message)
         return
+
     if status == "street_error":
         if suggestion:
             await message.answer(
@@ -548,8 +600,9 @@ async def uk_route_house(message: Message, state: FSMContext) -> None:
     status, suggestion = await geo.check_house(data["route_street"], house)
 
     if status == "network":
-        await message.answer(NETWORK_ERROR, reply_markup=INPUT_MENU)
+        await network_error_with_fact(message)
         return
+
     if status == "house_error":
         text = "Не удалось подтвердить этот адрес."
         if suggestion:
@@ -807,7 +860,7 @@ async def f_street(message: Message, state: FSMContext) -> None:
     status, suggestion, real_street = await geo.check_street(street)
 
     if status == "network":
-        await network_error(message)
+        await network_error_with_fact(message)
         return
 
     if status == "street_error":
@@ -867,7 +920,7 @@ async def f_house(message: Message, state: FSMContext) -> None:
     status, suggestion = await geo.check_house(data["street"], house)
 
     if status == "network":
-        await network_error(message)
+        await network_error_with_fact(message)
         return
 
     if status == "house_error":
@@ -964,18 +1017,19 @@ async def f_summary(message: Message, state: FSMContext) -> None:
     await message.answer(BAD_SUMMARY_CHOICE)
 
 
-@dp.callback_query(TicketForm.category_suggest, F.data == "yes")
-async def cb_suggest_yes(call: CallbackQuery, state: FSMContext) -> None:
+@dp.message(TicketForm.category_suggest, F.text == "✅ Да")
+async def cat_suggest_yes(message: Message, state: FSMContext) -> None:
     data = await state.get_data()
     await state.update_data(table=data["suggested_category"])
-    await call.message.answer("Готово, категорию перенёс ✅")
-    await go_summary(call.message, state)
+    await message.answer("Готово, категорию перенёс ✅")
+    await go_summary(message, state)
 
 
-@dp.callback_query(TicketForm.category_suggest, F.data == "no")
-async def cb_suggest_no(call: CallbackQuery, state: FSMContext) -> None:
-    await call.message.answer("Хорошо, оставляю вашу категорию")
-    await go_summary(call.message, state)
+@dp.message(TicketForm.category_suggest, F.text == "❌ Нет")
+async def cat_suggest_no(message: Message, state: FSMContext) -> None:
+    await message.answer("Хорошо, оставляю вашу категорию")
+    await go_summary(message, state)
+
     
 
 

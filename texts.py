@@ -123,5 +123,6 @@ CATEGORY_SELECT_EMPTY = "Выберите хотя бы одну категор�
 CATEGORY_SELECT_HINT = "Выберите категорию или нажмите «👁 Показать»:"
 UK_INFO_EMPTY = "Информация об управляющей компании пока не заполнена."
 HOUSE_CHANGED = "🏠 Так как улица изменилась, прежний дом больше не подходит.\nВведите номер дома (например, 12 или 12а):"
+CATS_FACT = "https://catfact.ninja/fact"
 
 __all__ = [name for name in dir() if name.isupper()]
