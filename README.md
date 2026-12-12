@@ -37,6 +37,10 @@ Telegram-бот для жителей многоквартирных домов:
 
 ```mermaid
 classDiagram
+    direction TB
+
+    %% ===== Логика =====
+
     class Geocoder {
         -geocoder_key: str
         -static_key: str
@@ -45,12 +49,12 @@ classDiagram
         +geocode(query, kind) dict
         +check_street(street) tuple
         +check_house(street, house) tuple
-        +get_coordinates(address) tuple|None
-        +get_static_map(points) bytes|None
+        +get_coordinates(address) tuple
+        +get_static_map(points) bytes
         -_fetch_json(url, params, timeout) dict
-        -_fetch_bytes(url, params, timeout) bytes|None
+        -_fetch_bytes(url, params, timeout) bytes
         -_first_object(collection)\$ dict
-        -_suggest(collection)$ str|None
+        -_suggest(collection)$ str
     }
 
     class GeocoderUnavailable {
@@ -90,48 +94,116 @@ classDiagram
         question
     }
 
-    class db_module {
-        <<module db.py>>
-        +init_db()
-        +insert_ticket(...)
-        +get_user_tickets(...)
-        +soft_delete_tickets(...)
-    }
-
-    class uk_info_db_module {
-        <<module uk_info_db.py>>
-        +init_uk_db()
-        +get_uk_info()
-        +get_uk_contacts()
-        +get_uk_hours()
-        +get_uk_services()
-    }
-
     class predict_module {
         <<module predict.py>>
         +predict_category(text) tuple
-        CATEGORY_NAMES_RU: dict
+        CATEGORY_NAMES_RU : dict
     }
 
     class helper_functions {
-        <<main.py>>
-        +get_cat_fact(max_length) str|None
+        <<module main.py>>
+        +get_cat_fact(max_length) str
         +network_error_with_fact(msg)
-        +get_pskov_weather() str|None
+        +get_pskov_weather() str
         +show_tickets(...)
         +go_summary(...)
     }
 
+    %% ===== Хранилище заявок =====
+
+    class db_module {
+        <<module db.py>>
+        DB_PATH : str
+        TABLES : tuple
+        STATUS_MAP : dict
+        CATEGORY_NAMES : dict
+        CATEGORY_ORDER : dict
+        STATUS_ORDER : dict
+        +init_db()
+        +insert_ticket(table, user_id, street, house, apartment, description) int
+        +get_user_tickets(user_id, start_date, end_date, sort_by, categories) list
+        +soft_delete_tickets(user_id) int
+    }
+
+    class utility_issues_x3 {
+        <<таблица ×3>>
+        id : INTEGER PK
+        created_at : TEXT
+        created_time : TEXT
+        user_id : INTEGER
+        street : TEXT
+        house_number : TEXT
+        apartment_number : TEXT
+        description : TEXT
+        status : TEXT
+        deleted : INTEGER
+    }
+    note for utility_issues_x3 "Одна схема для трёх таблиц:
+    utility_issues, billing_questions,
+    emergency_situations.
+    deleted = 1 — мягкое удаление"
+
+    %% ===== Хранилище информации об УК =====
+
+    class uk_info_db_module {
+        <<module uk_info_db.py>>
+        DB_PATH : Path
+        +init_uk_db()
+        +get_uk_info() dict
+        +get_uk_contacts() list
+        +get_uk_hours() list
+        +get_uk_services() list
+    }
+
+    class uk_company {
+        <<таблица>>
+        id : INTEGER PK
+        name : TEXT
+        address : TEXT
+        email : TEXT
+        website : TEXT
+    }
+
+    class uk_contacts {
+        <<таблица>>
+        id : INTEGER PK
+        title : TEXT
+        phone : TEXT
+    }
+
+    class uk_working_hours {
+        <<таблица>>
+        id : INTEGER PK
+        day : TEXT
+        hours : TEXT
+    }
+
+    class uk_services {
+        <<таблица>>
+        id : INTEGER PK
+        title : TEXT
+        description : TEXT
+    }
+
+    %% ===== Связи =====
+
     Geocoder ..> GeocoderUnavailable : throws
     helper_functions ..> Geocoder : вызывает
-    helper_functions ..> db_module : пишет/читает заявки
+    helper_functions ..> db_module : пишет и читает заявки
     helper_functions ..> uk_info_db_module : читает информацию об УК
     helper_functions ..> predict_module : классифицирует описание
-    TicketForm ..> helper_functions : управляет FSM
-    StatusForm ..> helper_functions : управляет FSM
-    UKRouteForm ..> helper_functions : управляет FSM
-    FAQForm ..> helper_functions : управляет FSM
+    TicketForm ..> helper_functions : FSM
+    StatusForm ..> helper_functions : FSM
+    UKRouteForm ..> helper_functions : FSM
+    FAQForm ..> helper_functions : FSM
+
+    db_module *-- "3" utility_issues_x3 : управляет
+    uk_info_db_module *-- uk_company
+    uk_info_db_module *-- uk_contacts
+    uk_info_db_module *-- uk_working_hours
+    uk_info_db_module *-- uk_services
 ```
+
 
 
 ## 📂 Структура проекта
