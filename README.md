@@ -38,8 +38,6 @@ Telegram-бот для жителей многоквартирных домов:
 
 ## 🏗 Архитектура
 
-![Архитектура УК-Бота](diagram.jpg)
-
 ```mermaid
 classDiagram
     direction TB
@@ -264,6 +262,7 @@ classDiagram
     train_model_module ..> model_pkl : обучает и сохраняет
     predict_module ..> model_pkl : загружает
 ```
+![Архитектура УК-Бота](diagram.jpg)
 
 ## 📂 Структура проекта
 
