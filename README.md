@@ -262,8 +262,6 @@ classDiagram
     train_model_module ..> model_pkl : обучает и сохраняет
     predict_module ..> model_pkl : загружает
 ```
-![Архитектура УК-Бота](diagram.jpg)
-
 ## 📂 Структура проекта
 
 ```
