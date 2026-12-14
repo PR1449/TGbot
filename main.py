@@ -256,7 +256,7 @@ async def get_pskov_weather() -> str | None:
         if code in (0, 1, 2):
             advice = "😊 Отличная погода! Зонт не понадобится."
         elif code in (3, 45, 48):
-            advice = "☁️ На улице пасмурно. Можно взять лёгкую куртку."
+            advice = "☁️ На улице пасмурно."
         elif code in (51, 53, 55, 61, 63, 65, 80, 81, 82):
             advice = "☔ Возможен дождь. Не забудьте взять зонт!"
         elif code in (71, 73, 75):
@@ -269,7 +269,7 @@ async def get_pskov_weather() -> str | None:
         if wind_speed < 20:
             wind_advice = "🍃 Ветер слабый, на улице комфортно."
         elif wind_speed < 40:
-            wind_advice = "🌬 Ветрено, лучше надеть ветровку."
+            wind_advice = "🌬 Ветрено, лучше одеться теплее."
         else:
             wind_advice = "💨 Сильный ветер! Будьте осторожны на улице."
 
