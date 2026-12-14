@@ -44,7 +44,6 @@ def train(save: bool = True) -> object:
         X_rest, y_rest, test_size=0.50, stratify=y_rest, random_state=42)
     print(f"Обучение: {len(X_tr)} | Валидация: {len(X_val)} | Тест: {len(X_test)}")
 
-
     pipe = build_pipeline().fit(X_tr, y_tr)
     proba_val = pipe.predict_proba(X_val)
     pred_val = pipe.classes_[proba_val.argmax(axis=1)]
