@@ -23,6 +23,7 @@ from aiogram.fsm.state import State, StatesGroup
 from db import init_db, insert_ticket, get_user_tickets, soft_delete_tickets, STATUS_MAP, CATEGORY_NAMES
 from uk_info_db import init_uk_db, get_uk_info, get_uk_contacts, get_uk_hours, get_uk_services
 from predict import predict_category, CATEGORY_NAMES_RU
+from ratings_db import already_rated, init_ratings_db, save_rating
 
 from deep_translator import GoogleTranslator
 
@@ -38,6 +39,7 @@ GOOD_PRECISION = {"exact", "number", "near", "range"}
 REQUEST_TIMEOUT = 10
 MAP_TIMEOUT = 20
 
+
 # ---------- общие помощники \ ошибки с котиками ----------
 
 async def network_error(message: Message) -> None:
@@ -48,9 +50,9 @@ async def get_cat_fact(max_length: int = 120) -> str | None:
     try:
         async with aiohttp.ClientSession() as session:
             async with session.get(
-                CATS_FACT,
-                params={"max_length": max_length},
-                timeout=aiohttp.ClientTimeout(total=8),
+                    CATS_FACT,
+                    params={"max_length": max_length},
+                    timeout=aiohttp.ClientTimeout(total=8),
             ) as resp:
                 if resp.status != 200:
                     return None
@@ -110,7 +112,7 @@ class Geocoder:
         try:
             async with aiohttp.ClientSession() as session:
                 async with session.get(
-                    url, params=params, timeout=aiohttp.ClientTimeout(total=timeout)
+                        url, params=params, timeout=aiohttp.ClientTimeout(total=timeout)
                 ) as resp:
                     if resp.status != 200:
                         logging.warning("%s вернул статус %s", url, resp.status)
@@ -124,7 +126,7 @@ class Geocoder:
         try:
             async with aiohttp.ClientSession() as session:
                 async with session.get(
-                    url, params=params, timeout=aiohttp.ClientTimeout(total=timeout)
+                        url, params=params, timeout=aiohttp.ClientTimeout(total=timeout)
                 ) as resp:
                     if resp.status != 200:
                         logging.warning("%s вернул статус %s", url, resp.status)
@@ -148,7 +150,6 @@ class Geocoder:
             params["kind"] = kind
         data = await self._fetch_json(self._geocoder_url, params, REQUEST_TIMEOUT)
         return data.get("response", {}).get("GeoObjectCollection", {})
-
 
     @staticmethod
     def _first_object(collection: dict) -> dict:
@@ -181,7 +182,6 @@ class Geocoder:
             return "street_error", None, None
 
         return "ok", suggestion, name
-
 
     async def check_house(self, street: str, house: str) -> tuple[str, str | None]:
         try:
@@ -239,9 +239,9 @@ async def get_pskov_weather() -> str | None:
     try:
         async with aiohttp.ClientSession() as session:
             async with session.get(
-                url,
-                params=params,
-                timeout=aiohttp.ClientTimeout(total=8)
+                    url,
+                    params=params,
+                    timeout=aiohttp.ClientTimeout(total=8)
             ) as response:
                 if response.status != 200:
                     return None
@@ -250,7 +250,7 @@ async def get_pskov_weather() -> str | None:
         current = data["current"]
         code = current["weather_code"]
 
-        description = descriptions.get(code, "🌡 Переменная погода")
+        description = DESCRIPTIONS.get(code, "🌡 Переменная погода")
         wind_speed = current["wind_speed_10m"]
 
         if code in (0, 1, 2):
@@ -296,6 +296,7 @@ def build(rows: list[list[str]]) -> ReplyKeyboardMarkup:
     for row in rows:
         builder.row(*(KeyboardButton(text=text) for text in row))
     return builder.as_markup(resize_keyboard=True)
+
 
 MAIN_MENU = build([
     ["📝 Подать заявку/Задать вопрос"],
@@ -359,7 +360,23 @@ def category_select_menu(selected: set[str]) -> ReplyKeyboardMarkup:
     for label, table in CATEGORY_BUTTONS.items():
         prefix = "✅ " if table in selected else "   "
         rows.append([f"{prefix}{label}"])
-    return build(rows + [["👁 Показать"], [BACK], [BACK_TO_MENU],])
+    return build(rows + [["👁 Показать"], [BACK], [BACK_TO_MENU]])
+
+
+# ---------- отзывы о работе бота ----------
+
+FINAL_STATUS_LABELS = {"выполнена", "отклонена"}
+
+
+def stars_keyboard(table: str, ticket_id: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text=f"{n}\u2b50", callback_data=f"rate:{table}:{ticket_id}:{n}")
+        for n in range(1, 6)
+    ]])
+
+
+def is_final_status(t: dict) -> bool:
+    return t["status"].strip().lower() in FINAL_STATUS_LABELS
 
 # ---------- утилиты ----------
 
@@ -420,7 +437,10 @@ class FAQForm(StatesGroup):
 
 class UKRouteForm(StatesGroup):
     street = State()
+    street_suggest = State()
     house = State()
+    house_suggest = State()
+
 
 # ---------- общие помощники ----------
 
@@ -428,7 +448,8 @@ async def network_errors(message: Message) -> None:
     await message.answer(NETWORK_ERROR)
 
 
-async def show_tickets(message: Message, tickets: list[dict], title: str = "") -> None:
+async def show_tickets(message: Message, tickets: list[dict],
+                       title: str = "", ask_rating: bool = False) -> None:
     if not tickets:
         await message.answer(f"{title}\n\n{HISTORY_EMPTY}", reply_markup=STATUS_MENU)
         return
@@ -440,11 +461,50 @@ async def show_tickets(message: Message, tickets: list[dict], title: str = "") -
     )
     await message.answer(header + "\n\n".join(lines) + footer, reply_markup=STATUS_MENU)
 
+    if not ask_rating:
+        return
 
-async def show_month_tickets(message: Message, user_id: int) -> None:
+    rated = already_rated(message.from_user.id, tickets)
+    for t in tickets[:20]:
+        if (t["category"], t["id"]) in rated:
+            continue
+        if not is_final_status(t):
+            continue
+        await message.answer(
+            f"📋 Заявка №{t['id']} переведена в статус «{status_label(t['status'])}».\n\n"
+            f"Удовлетворены ли решением вашей проблемы? Оцените работу бота:",
+            reply_markup=stars_keyboard(t["category"], t["id"]),
+        )
+
+
+@dp.callback_query(F.data.startswith("rate:"))
+async def cb_rate(call: CallbackQuery) -> None:
+    try:
+        _, table, ticket_id, stars = call.data.split(":")
+        rating = int(stars)
+        if not 1 <= rating <= 5:
+            raise ValueError
+    except ValueError:
+        await call.answer("Не удалось сохранить оценку", show_alert=True)
+        return
+
+    saved = save_rating(table, int(ticket_id), call.from_user.id, rating)
+    if saved:
+        try:
+            await call.message.edit_reply_markup(reply_markup=None)
+        except Exception:
+            pass
+        await call.message.answer(f"🙏 Спасибо за отзыв! Ваша оценка: {'⭐' * rating}")
+        await call.answer()
+    else:
+        await call.answer("Отзыв по этой заявке уже сохранён", show_alert=True)
+
+
+async def show_month_tickets(message: Message, user_id: int, ask_rating: bool = False) -> None:
     now = datetime.now(MSK)
     tickets = get_user_tickets(user_id, start_date=now.replace(day=1).strftime("%Y-%m-%d"))
-    await show_tickets(message, tickets, title=f"📋 Заявки за {now.strftime('%B %Y')}:")
+    await show_tickets(message, tickets,
+                       title=f"📋 Заявки за {now.strftime('%B %Y')}:", ask_rating=ask_rating)
 
 
 def summary_text(data: dict) -> str:
@@ -477,9 +537,11 @@ async def command_start_handler(message: Message, state: FSMContext) -> None:
     await state.clear()
     await message.answer(WELCOME, reply_markup=MAIN_MENU)
 
+
 @dp.message(Command("menu"))
 async def menu_command(message: Message, state: FSMContext) -> None:
     await back_to_menu_text(message, state)
+
 
 @dp.message(F.text == BACK_TO_MENU)
 async def back_to_menu(message: Message, state: FSMContext) -> None:
@@ -500,7 +562,7 @@ async def about(message: Message) -> None:
 @dp.message(F.text == "🔎 Статус заявки")
 async def show_status(message: Message, state: FSMContext) -> None:
     await state.clear()
-    await show_month_tickets(message, message.from_user.id)
+    await show_month_tickets(message, message.from_user.id, ask_rating=True)
 
 
 @dp.message(F.text == "❓ Часто задаваемые вопросы")
@@ -545,6 +607,7 @@ async def faq_answer(message: Message, state: FSMContext) -> None:
     await message.answer(f"❓ {message.text}\n\n💬 {answer}",
                          reply_markup=faq_questions_menu(FAQ, category))
 
+
 # ---------- маршрут до УК ----------
 
 @dp.message(F.text == "📍 Маршрут до УК")
@@ -558,6 +621,12 @@ async def start_uk_route(message: Message, state: FSMContext) -> None:
 @dp.message(UKRouteForm.house, F.text == BACK_TO_MENU)
 async def cancel_uk_route(message: Message, state: FSMContext) -> None:
     await back_to_menu_text(message, state)
+
+
+async def after_route_street_confirmed(message: Message, state: FSMContext, street: str) -> None:
+    await state.update_data(route_street=street)
+    await state.set_state(UKRouteForm.house)
+    await message.answer(ASK_HOUSE_ROUTE, reply_markup=INPUT_MENU)
 
 
 @dp.message(UKRouteForm.street, F.text)
@@ -575,41 +644,50 @@ async def uk_route_street(message: Message, state: FSMContext) -> None:
 
     if status == "street_error":
         if suggestion:
+            fixed = street_from_suggestion(suggestion)
+            await state.update_data(route_suggestion=fixed)
+            await state.set_state(UKRouteForm.street_suggest)
             await message.answer(
-                f"Возможно, вы имели в виду: {street_from_suggestion(suggestion)}. "
-                "Введите название ещё раз:",
-                reply_markup=INPUT_MENU
+                f"❓ Вы написали «{street}». Возможно, вы имели в виду:\n"
+                f"📍 «{fixed}»\n\nПодтверждаете?",
+                reply_markup=YES_NO,
             )
         else:
             await message.answer(BAD_STREET_NOT_FOUND_ROUTE, reply_markup=INPUT_MENU)
         return
 
-    await state.update_data(route_street=clean_street_name(real_street or street))
-    await state.set_state(UKRouteForm.house)
-    await message.answer(ASK_HOUSE_ROUTE, reply_markup=INPUT_MENU)
+    if real_street:
+        clean_real = clean_street_name(real_street)
+        if clean_real.lower() != street.lower():
+            await state.update_data(route_suggestion=clean_real)
+            await state.set_state(UKRouteForm.street_suggest)
+            await message.answer(
+                f"❓ Вы написали «{street}». Найдено с исправлением:\n"
+                f"📍 «{clean_real}»\n\nПодтверждаете?",
+                reply_markup=YES_NO,
+            )
+            return
+
+    await after_route_street_confirmed(message, state, clean_street_name(real_street or street))
 
 
-@dp.message(UKRouteForm.house, F.text)
-async def uk_route_house(message: Message, state: FSMContext) -> None:
-    house = message.text.strip()
-    if not HOUSE_RE.match(house):
-        await message.answer(BAD_STREET_ROUTE, reply_markup=INPUT_MENU)
-        return
-
+@dp.message(UKRouteForm.street_suggest, F.text)
+async def uk_route_street_suggest(message: Message, state: FSMContext) -> None:
+    text = message.text.strip()
     data = await state.get_data()
-    status, suggestion = await geo.check_house(data["route_street"], house)
 
-    if status == "network":
-        await network_error_with_fact(message)
+    if text == "✅ Да":
+        await after_route_street_confirmed(message, state, data["route_suggestion"])
         return
-
-    if status == "house_error":
-        text = "Не удалось подтвердить этот адрес."
-        if suggestion:
-            text += f"\nВозможно, вы имели в виду: {suggestion}."
-        await message.answer(text + " Введите номер дома ещё раз:", reply_markup=INPUT_MENU)
+    if text == "❌ Нет":
+        await state.set_state(UKRouteForm.street)
+        await message.answer("📍 Введите название улицы ещё раз:", reply_markup=INPUT_MENU)
         return
+    await message.answer(BAD_YES_NO)
 
+
+async def after_route_house_confirmed(message: Message, state: FSMContext, house: str) -> None:
+    data = await state.get_data()
     home_address = f"{CITY}, {data['route_street']}, {house}"
     home_coords = await geo.get_coordinates(home_address)
     uk_coords = await geo.get_coordinates(UK_ADDRESS)
@@ -651,6 +729,51 @@ async def uk_route_house(message: Message, state: FSMContext) -> None:
 
     await message.answer("Выберите следующий раздел:", reply_markup=MAIN_MENU)
 
+
+@dp.message(UKRouteForm.house, F.text)
+async def uk_route_house(message: Message, state: FSMContext) -> None:
+    house = message.text.strip()
+    if not HOUSE_RE.match(house):
+        await message.answer(BAD_HOUSE_ROUTE, reply_markup=INPUT_MENU)
+        return
+
+    data = await state.get_data()
+    status, suggestion = await geo.check_house(data["route_street"], house)
+
+    if status == "network":
+        await network_error_with_fact(message)
+        return
+
+    if status == "house_error":
+        if suggestion:
+            await state.update_data(route_suggestion=suggestion)
+            await state.set_state(UKRouteForm.house_suggest)
+            await message.answer(
+                "❓ Дом не нашёлся. Возможно, имелся в виду адрес:\n"
+                f"📍 «{suggestion}»\n\nПодтверждаете?",
+                reply_markup=YES_NO,
+            )
+        else:
+            await message.answer(BAD_HOUSE_NOT_FOUND, reply_markup=INPUT_MENU)
+        return
+
+    await after_route_house_confirmed(message, state, house)
+
+
+@dp.message(UKRouteForm.house_suggest, F.text)
+async def uk_route_house_suggest(message: Message, state: FSMContext) -> None:
+    text = message.text.strip()
+    data = await state.get_data()
+
+    if text == "✅ Да":
+        await after_route_house_confirmed(message, state, data["route_suggestion"].split(", ")[-1])
+        return
+    if text == "❌ Нет":
+        await state.set_state(UKRouteForm.house)
+        await message.answer("🏠 Введите номер дома ещё раз:", reply_markup=INPUT_MENU)
+        return
+    await message.answer(BAD_YES_NO)
+
 # ---------- информация об УК ----------
 
 @dp.message(F.text == "🏢 Информация об УК")
@@ -689,6 +812,7 @@ async def uk_information(message: Message, state: FSMContext) -> None:
             return
 
     await message.answer(caption + f"\n\n{MAP_TEMP_UNAVAILABLE}", reply_markup=MAIN_MENU)
+
 
 # ---------- история и сортировка ----------
 
@@ -1030,8 +1154,6 @@ async def cat_suggest_no(message: Message, state: FSMContext) -> None:
     await message.answer("Хорошо, оставляю вашу категорию")
     await go_summary(message, state)
 
-    
-
 
 EDIT_TARGETS = {
     "📍 Улица": (TicketForm.street, ASK_STREET),
@@ -1071,7 +1193,9 @@ async def f_edit_choice(message: Message, state: FSMContext) -> None:
 @dp.message(StatusForm.date_start)
 @dp.message(StatusForm.date_end)
 @dp.message(UKRouteForm.street)
+@dp.message(UKRouteForm.street_suggest)
 @dp.message(UKRouteForm.house)
+@dp.message(UKRouteForm.house_suggest)
 @dp.message(FAQForm.question)
 async def not_text(message: Message) -> None:
     await message.answer(NOT_TEXT)
@@ -1095,6 +1219,7 @@ async def main() -> None:
     logging.basicConfig(level=logging.INFO)
     init_db()
     init_uk_db()
+    init_ratings_db()
     bot = Bot(token=BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
     await dp.start_polling(bot)
 
